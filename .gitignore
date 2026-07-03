@@ -1,0 +1,7 @@
+.env
+*.env
+!.env.example
+backups/
+modules/*/backups/
+tenant_*.json
+!config/tenant.exemple.json

@@ -1,0 +1,186 @@
+{
+  "name": "Secrétaire 04 — Relances automatiques",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 15 }]
+        }
+      },
+      "id": "cron-relances",
+      "name": "Toutes les 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-780, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM fn_relances_a_traiter(50)",
+        "options": {}
+      },
+      "id": "pg-dues",
+      "name": "Relances dues (verrouillées)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [-560, 0],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Construit le message final de chaque relance ({heure} remplacé dans le\n// fuseau du tenant) et détermine le canal d'envoi.\nconst sortie = [];\nfor (const item of $input.all()) {\n  const r = item.json;\n  let message = r.message_modele ?? 'Petit rappel de notre part — répondez à ce message pour toute question.';\n  if (r.rdv_debut) {\n    const heure = new Date(r.rdv_debut).toLocaleString('fr-FR', {\n      timeZone: r.fuseau ?? 'Europe/Paris', weekday: 'long', day: 'numeric',\n      month: 'long', hour: '2-digit', minute: '2-digit',\n    });\n    message = message.replace('{heure}', heure);\n  }\n  sortie.push({ json: { ...r, message, canal: r.canal ?? 'email' } });\n}\nreturn sortie;"
+      },
+      "id": "code-message",
+      "name": "Préparer le message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-340, 0]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "whatsapp",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $json.canal }}", "rightValue": "whatsapp", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "email",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $json.canal }}", "rightValue": "email", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            }
+          ]
+        },
+        "options": { "fallbackOutput": 1 }
+      },
+      "id": "switch-canal-relance",
+      "name": "Canal de relance",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [-120, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_canal_whatsapp($1::uuid, $2) AS wa",
+        "options": {
+          "queryReplacement": "={{ $json.tenant_id }},{{ $env.APP_ENCRYPTION_KEY }}"
+        }
+      },
+      "id": "pg-wa-secret",
+      "name": "Token WhatsApp du tenant",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [120, -120],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $json.wa.phone_number_id }}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json.wa.token }}" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messaging_product: 'whatsapp', to: $('Préparer le message').item.json.contact_externe, type: 'text', text: { body: $('Préparer le message').item.json.message } }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "http-wa-relance",
+      "name": "Relance WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [360, -120],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM }}",
+        "toEmail": "={{ $json.contact_externe }}",
+        "subject": "=Rappel — {{ $json.tenant_nom }}",
+        "text": "={{ $json.message }}",
+        "options": {}
+      },
+      "id": "smtp-relance",
+      "name": "Relance Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [360, 120],
+      "onError": "continueErrorOutput",
+      "credentials": { "smtp": { "id": "CONFIGURER", "name": "SMTP Secretaire" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_marquer_relance($1::uuid, true)",
+        "options": {
+          "queryReplacement": "={{ $('Préparer le message').item.json.relance_id }}"
+        }
+      },
+      "id": "pg-marquer-ok",
+      "name": "Marquer envoyée",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [620, -40],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_marquer_relance($1::uuid, false)",
+        "options": {
+          "queryReplacement": "={{ $('Préparer le message').item.json.relance_id }}"
+        }
+      },
+      "id": "pg-marquer-ko",
+      "name": "Échec — nouvelle tentative dans 1h",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [620, 200],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    }
+  ],
+  "connections": {
+    "Toutes les 15 minutes": { "main": [[{ "node": "Relances dues (verrouillées)", "type": "main", "index": 0 }]] },
+    "Relances dues (verrouillées)": { "main": [[{ "node": "Préparer le message", "type": "main", "index": 0 }]] },
+    "Préparer le message": { "main": [[{ "node": "Canal de relance", "type": "main", "index": 0 }]] },
+    "Canal de relance": {
+      "main": [
+        [{ "node": "Token WhatsApp du tenant", "type": "main", "index": 0 }],
+        [{ "node": "Relance Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "Token WhatsApp du tenant": { "main": [[{ "node": "Relance WhatsApp", "type": "main", "index": 0 }]] },
+    "Relance WhatsApp": {
+      "main": [
+        [{ "node": "Marquer envoyée", "type": "main", "index": 0 }],
+        [{ "node": "Échec — nouvelle tentative dans 1h", "type": "main", "index": 0 }]
+      ]
+    },
+    "Relance Email": {
+      "main": [
+        [{ "node": "Marquer envoyée", "type": "main", "index": 0 }],
+        [{ "node": "Échec — nouvelle tentative dans 1h", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

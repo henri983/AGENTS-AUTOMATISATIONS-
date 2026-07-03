@@ -1,0 +1,558 @@
+{
+  "name": "Secrétaire 01 — Réception multicanal",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "secretaire/whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wh-verify",
+      "name": "Webhook Vérification WhatsApp",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1180, -300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.query['hub.verify_token'] }}",
+              "rightValue": "={{ $env.WHATSAPP_VERIFY_TOKEN }}",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-verify",
+      "name": "Token de vérification valide ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-960, -300]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query['hub.challenge'] }}",
+        "options": {}
+      },
+      "id": "resp-challenge",
+      "name": "Répondre challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-740, -360]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "forbidden",
+        "options": { "responseCode": 403 }
+      },
+      "id": "resp-403",
+      "name": "Répondre 403",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-740, -240]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "secretaire/whatsapp",
+        "options": {}
+      },
+      "id": "wh-whatsapp",
+      "name": "Webhook WhatsApp",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1180, -80]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "secretaire/formulaire",
+        "options": {}
+      },
+      "id": "wh-form",
+      "name": "Webhook Formulaire Web",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1180, 80]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "secretaire/email-entrant",
+        "options": {}
+      },
+      "id": "wh-email",
+      "name": "Webhook Email Entrant",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1180, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalise les trois canaux vers un format unique.\n// Sortie : { canal, identifiant_canal, contact_externe, contact_nom, contenu, ref_externe }\nconst sortie = [];\nfor (const item of $input.all()) {\n  const b = item.json.body ?? item.json;\n\n  // --- WhatsApp Business Cloud API ---\n  if (b.object === 'whatsapp_business_account') {\n    for (const entry of b.entry ?? []) {\n      for (const change of entry.changes ?? []) {\n        const v = change.value ?? {};\n        // Ignorer les accusés de réception / statuts\n        for (const msg of v.messages ?? []) {\n          if (msg.type !== 'text') continue; // MVP : texte uniquement\n          const contact = (v.contacts ?? [])[0] ?? {};\n          sortie.push({ json: {\n            canal: 'whatsapp',\n            identifiant_canal: v.metadata?.phone_number_id,\n            contact_externe: msg.from,\n            contact_nom: contact.profile?.name ?? null,\n            contenu: msg.text?.body ?? '',\n            ref_externe: msg.id,\n          }});\n        }\n      }\n    }\n    continue;\n  }\n\n  // --- Formulaire web (POST JSON: { token, nom, email, message }) ---\n  if (b.token && b.message) {\n    sortie.push({ json: {\n      canal: 'formulaire_web',\n      identifiant_canal: b.token,\n      contact_externe: b.email,\n      contact_nom: b.nom ?? null,\n      contenu: b.message,\n      ref_externe: `form-${b.token}-${Date.now()}`,\n    }});\n    continue;\n  }\n\n  // --- Email entrant (relais du fournisseur: { to, from, from_name, subject, text, message_id }) ---\n  if (b.to && b.from) {\n    sortie.push({ json: {\n      canal: 'email',\n      identifiant_canal: String(b.to).toLowerCase(),\n      contact_externe: String(b.from).toLowerCase(),\n      contact_nom: b.from_name ?? null,\n      contenu: [b.subject, b.text].filter(Boolean).join('\\n\\n'),\n      ref_externe: b.message_id ?? `mail-${Date.now()}`,\n    }});\n  }\n}\nreturn sortie;"
+      },
+      "id": "code-normalise",
+      "name": "Normaliser le message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-940, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM fn_resoudre_tenant($1::canal_type, $2)",
+        "options": {
+          "queryReplacement": "={{ $json.canal }},{{ $json.identifiant_canal }}"
+        }
+      },
+      "id": "pg-tenant",
+      "name": "Résoudre le tenant",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [-720, 80],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.tenant_id }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-tenant",
+      "name": "Tenant actif ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-500, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_message_entrant($1::uuid, $2::canal_type, $3, $4, $5, $6) AS r",
+        "options": {
+          "queryReplacement": "={{ $json.tenant_id }},{{ $('Normaliser le message').item.json.canal }},{{ $('Normaliser le message').item.json.contact_externe }},{{ $('Normaliser le message').item.json.contact_nom }},{{ $('Normaliser le message').item.json.contenu }},{{ $('Normaliser le message').item.json.ref_externe }}"
+        }
+      },
+      "id": "pg-entrant",
+      "name": "Enregistrer le message entrant",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [-280, 60],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.r.rate_ok }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            },
+            {
+              "leftValue": "={{ $json.r.nouveau }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-traiter",
+      "name": "À traiter ? (rate limit + idempotence)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-60, 60]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_contexte($1::uuid, $2::uuid, $3, $4) AS ctx",
+        "options": {
+          "queryReplacement": "={{ $('Résoudre le tenant').item.json.tenant_id }},{{ $json.r.conversation_id }},{{ $('Normaliser le message').item.json.contenu }},{{ $env.APP_ENCRYPTION_KEY }}"
+        }
+      },
+      "id": "pg-contexte",
+      "name": "Charger le contexte IA",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [160, 40],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Assemble la requête Anthropic Messages API avec sorties structurées.\nconst ctx = $json.ctx;\nconst entrant = $('Normaliser le message').item.json;\nconst conv = $('Enregistrer le message entrant').item.json.r;\n\nconst system = [\n  ctx.prompt_systeme ?? 'Tu es une secrétaire virtuelle. Escalade tout.',\n  '',\n  `<etat_courant>${ctx.etat}</etat_courant>`,\n  `<transitions_autorisees>${JSON.stringify(ctx.transitions_autorisees)}</transitions_autorisees>`,\n  `<horaires>${JSON.stringify(ctx.tenant.horaires)}</horaires>`,\n  `<regles_metier>${JSON.stringify(ctx.tenant.regles_metier)}</regles_metier>`,\n  `<base_connaissances>${JSON.stringify(ctx.faq)}</base_connaissances>`,\n  `<creneaux_disponibles>${JSON.stringify(ctx.creneaux_disponibles)}</creneaux_disponibles>`,\n  `<rdv_a_venir>${JSON.stringify(ctx.rdv_a_venir)}</rdv_a_venir>`,\n  `<contexte_conversation>${JSON.stringify(ctx.contexte_conversation)}</contexte_conversation>`,\n  `Date et heure actuelles (${ctx.tenant.fuseau}) : ${new Date().toLocaleString('fr-FR', { timeZone: ctx.tenant.fuseau })}`,\n].join('\\n');\n\n// Historique -> tours de conversation (le dernier message entrant est déjà dedans)\nconst messages = [];\nfor (const m of ctx.historique) {\n  messages.push({\n    role: m.direction === 'entrant' ? 'user' : 'assistant',\n    content: m.direction === 'entrant' ? `<message_client>${m.contenu}</message_client>` : m.contenu,\n  });\n}\nif (messages.length === 0 || messages[messages.length - 1].role !== 'user') {\n  messages.push({ role: 'user', content: `<message_client>${entrant.contenu}</message_client>` });\n}\n\nconst schema = {\n  type: 'object',\n  additionalProperties: false,\n  required: ['action', 'etat_suivant', 'reponse_client', 'confiance', 'motif_escalade', 'resume_escalade', 'lead', 'rdv'],\n  properties: {\n    action: { type: 'string', enum: ['repondre', 'prendre_rdv', 'qualifier_lead', 'escalader', 'cloturer'] },\n    etat_suivant: { type: 'string', enum: ['accueil', 'qualification', 'faq', 'rdv', 'escalade', 'cloture'] },\n    reponse_client: { type: 'string' },\n    confiance: { type: 'number' },\n    motif_escalade: { type: ['string', 'null'], enum: ['plainte', 'urgence_medicale', 'demande_complexe', 'confiance_faible', 'demande_humain', 'hors_perimetre', 'echec_technique', null] },\n    resume_escalade: { type: ['string', 'null'] },\n    lead: { type: ['object', 'null'], additionalProperties: false,\n      required: ['nom', 'telephone', 'email', 'besoin', 'budget', 'urgence', 'details'],\n      properties: {\n        nom: { type: ['string', 'null'] }, telephone: { type: ['string', 'null'] },\n        email: { type: ['string', 'null'] }, besoin: { type: ['string', 'null'] },\n        budget: { type: ['number', 'null'] },\n        urgence: { type: ['string', 'null'], enum: ['immediate', 'ce_mois', 'ce_trimestre', 'exploratoire', null] },\n        details: { type: ['object', 'null'], additionalProperties: false, required: [], properties: {} },\n      } },\n    rdv: { type: ['object', 'null'], additionalProperties: false,\n      required: ['sous_action', 'debut', 'fin', 'motif', 'rdv_id'],\n      properties: {\n        sous_action: { type: 'string', enum: ['proposer_creneaux', 'reserver', 'annuler', 'reporter'] },\n        debut: { type: ['string', 'null'] }, fin: { type: ['string', 'null'] },\n        motif: { type: ['string', 'null'] }, rdv_id: { type: ['string', 'null'] },\n      } },\n  },\n};\n\nreturn [{ json: {\n  tenant_id: $('Résoudre le tenant').item.json.tenant_id,\n  conversation_id: conv.conversation_id,\n  canal: entrant.canal,\n  contact_externe: entrant.contact_externe,\n  contact_nom: entrant.contact_nom,\n  ctx,\n  corps_claude: {\n    model: $env.CLAUDE_MODEL || 'claude-opus-4-8',\n    max_tokens: 2048,\n    system,\n    messages,\n    output_config: { format: { type: 'json_schema', schema } },\n  },\n}}];"
+      },
+      "id": "code-prompt",
+      "name": "Construire la requête Claude",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [380, 40]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.corps_claude) }}",
+        "options": { "timeout": 120000 }
+      },
+      "id": "http-claude",
+      "name": "Claude — décision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [600, 40],
+      "onError": "continueErrorOutput",
+      "credentials": { "httpHeaderAuth": { "id": "CONFIGURER", "name": "Anthropic API (x-api-key)" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Décode la décision IA + applique le seuil de confiance.\n// En cas d'échec technique ou de refus : escalade, jamais de réponse inventée.\nconst amont = $('Construire la requête Claude').item.json;\nlet decision;\ntry {\n  const rep = $json;\n  if (rep.stop_reason === 'refusal') throw new Error('refus API');\n  const texte = (rep.content ?? []).find((b) => b.type === 'text')?.text;\n  decision = JSON.parse(texte);\n} catch (e) {\n  decision = {\n    action: 'escalader',\n    etat_suivant: 'escalade',\n    reponse_client: \"Je rencontre un problème technique. Un membre de l'équipe va vous répondre au plus vite.\",\n    confiance: 0,\n    motif_escalade: 'echec_technique',\n    resume_escalade: `Échec de l'appel IA (${e.message}). Dernier message client : ${$('Normaliser le message').item.json.contenu}`,\n    lead: null,\n    rdv: null,\n  };\n}\n\n// Seuil de confiance : sous 0.6, on escalade au lieu de risquer une invention.\nconst SEUIL = 0.6;\nif (decision.confiance < SEUIL && decision.action !== 'escalader') {\n  decision = {\n    ...decision,\n    action: 'escalader',\n    etat_suivant: 'escalade',\n    motif_escalade: 'confiance_faible',\n    resume_escalade: `Confiance ${decision.confiance} < ${SEUIL}. Réponse envisagée : ${decision.reponse_client}. Message client : ${$('Normaliser le message').item.json.contenu}`,\n    reponse_client: \"Je préfère vérifier ce point avec l'équipe pour vous donner une réponse exacte. On revient vers vous très vite !\",\n  };\n}\n\n// Garde-fou : transition proposée non autorisée -> escalade technique.\nconst autorisees = amont.ctx.transitions_autorisees.concat([amont.ctx.etat]);\nif (!autorisees.includes(decision.etat_suivant)) {\n  decision.etat_suivant = 'escalade';\n  decision.action = 'escalader';\n  decision.motif_escalade = decision.motif_escalade ?? 'echec_technique';\n  decision.resume_escalade = decision.resume_escalade ?? `Transition invalide proposée par l'IA depuis ${amont.ctx.etat}.`;\n}\n\nreturn [{ json: { ...amont, decision } }];"
+      },
+      "id": "code-parse",
+      "name": "Parser la décision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [820, 40]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "repondre",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "or",
+                "conditions": [
+                  { "leftValue": "={{ $json.decision.action }}", "rightValue": "repondre", "operator": { "type": "string", "operation": "equals" } },
+                  { "leftValue": "={{ $json.decision.action }}", "rightValue": "cloturer", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "prendre_rdv",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $json.decision.action }}", "rightValue": "prendre_rdv", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "qualifier_lead",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $json.decision.action }}", "rightValue": "qualifier_lead", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "escalader",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $json.decision.action }}", "rightValue": "escalader", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            }
+          ]
+        },
+        "options": { "fallbackOutput": 3 }
+      },
+      "id": "switch-action",
+      "name": "Routeur d'actions",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1040, 40]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $json.decision;\nreturn [{ json: { ...$json, reponse_client: d.reponse_client, etat_suivant: d.etat_suivant } }];"
+      },
+      "id": "code-direct",
+      "name": "Préparer réponse directe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1280, -120]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "⚠️ À lier après import : Secrétaire 03 — Prise de RDV"
+        },
+        "options": {}
+      },
+      "id": "exec-rdv",
+      "name": "Sous-workflow : Prise de RDV",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [1280, 0]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "⚠️ À lier après import : Secrétaire 02 — Qualification de lead"
+        },
+        "options": {}
+      },
+      "id": "exec-lead",
+      "name": "Sous-workflow : Qualification de lead",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [1280, 140]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "⚠️ À lier après import : Secrétaire 05 — Escalade humaine"
+        },
+        "options": {}
+      },
+      "id": "exec-escalade",
+      "name": "Sous-workflow : Escalade humaine",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [1280, 280]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_repondre($1::uuid, $2::uuid, $3::etat_conversation, $4, $5::canal_type) AS r",
+        "options": {
+          "queryReplacement": "={{ $('Parser la décision').item.json.tenant_id }},{{ $('Parser la décision').item.json.conversation_id }},{{ $json.etat_suivant }},{{ $json.reponse_client }},{{ $('Parser la décision').item.json.canal }}"
+        }
+      },
+      "id": "pg-repondre",
+      "name": "Enregistrer la réponse",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1540, 40],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "whatsapp",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $('Parser la décision').item.json.canal }}", "rightValue": "whatsapp", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "email",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $('Parser la décision').item.json.canal }}", "rightValue": "email", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "formulaire_web",
+              "conditions": {
+                "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+                "combinator": "and",
+                "conditions": [
+                  { "leftValue": "={{ $('Parser la décision').item.json.canal }}", "rightValue": "formulaire_web", "operator": { "type": "string", "operation": "equals" } }
+                ]
+              },
+              "renameOutput": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "switch-canal",
+      "name": "Canal de sortie",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1760, 40]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $('Parser la décision').item.json.ctx.whatsapp.phone_number_id }}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $('Parser la décision').item.json.ctx.whatsapp.token }}" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messaging_product: 'whatsapp', to: $('Parser la décision').item.json.contact_externe, type: 'text', text: { body: $('Enregistrer la réponse').item.json.r.reponse } }) }}",
+        "options": { "timeout": 30000 }
+      },
+      "id": "http-wa-out",
+      "name": "Envoyer WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1980, -100],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM }}",
+        "toEmail": "={{ $('Parser la décision').item.json.contact_externe }}",
+        "subject": "=Réponse de {{ $('Parser la décision').item.json.ctx.tenant.nom }}",
+        "text": "={{ $('Enregistrer la réponse').item.json.r.reponse }}",
+        "options": {}
+      },
+      "id": "smtp-out",
+      "name": "Envoyer Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1980, 40],
+      "onError": "continueErrorOutput",
+      "credentials": { "smtp": { "id": "CONFIGURER", "name": "SMTP Secretaire" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_sante_canal($1::canal_type, true) AS echecs",
+        "options": {
+          "queryReplacement": "={{ $('Parser la décision').item.json.canal }}"
+        }
+      },
+      "id": "pg-sante-ok",
+      "name": "Canal en bonne santé",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [2220, -40],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_sante_canal($1::canal_type, false) AS echecs",
+        "options": {
+          "queryReplacement": "={{ $('Parser la décision').item.json.canal }}"
+        }
+      },
+      "id": "pg-sante-ko",
+      "name": "Échec d'envoi (canal en panne ?)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [2220, 120],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    }
+  ],
+  "connections": {
+    "Webhook Vérification WhatsApp": { "main": [[{ "node": "Token de vérification valide ?", "type": "main", "index": 0 }]] },
+    "Token de vérification valide ?": {
+      "main": [
+        [{ "node": "Répondre challenge", "type": "main", "index": 0 }],
+        [{ "node": "Répondre 403", "type": "main", "index": 0 }]
+      ]
+    },
+    "Webhook WhatsApp": { "main": [[{ "node": "Normaliser le message", "type": "main", "index": 0 }]] },
+    "Webhook Formulaire Web": { "main": [[{ "node": "Normaliser le message", "type": "main", "index": 0 }]] },
+    "Webhook Email Entrant": { "main": [[{ "node": "Normaliser le message", "type": "main", "index": 0 }]] },
+    "Normaliser le message": { "main": [[{ "node": "Résoudre le tenant", "type": "main", "index": 0 }]] },
+    "Résoudre le tenant": { "main": [[{ "node": "Tenant actif ?", "type": "main", "index": 0 }]] },
+    "Tenant actif ?": { "main": [[{ "node": "Enregistrer le message entrant", "type": "main", "index": 0 }], []] },
+    "Enregistrer le message entrant": { "main": [[{ "node": "À traiter ? (rate limit + idempotence)", "type": "main", "index": 0 }]] },
+    "À traiter ? (rate limit + idempotence)": { "main": [[{ "node": "Charger le contexte IA", "type": "main", "index": 0 }], []] },
+    "Charger le contexte IA": { "main": [[{ "node": "Construire la requête Claude", "type": "main", "index": 0 }]] },
+    "Construire la requête Claude": { "main": [[{ "node": "Claude — décision", "type": "main", "index": 0 }]] },
+    "Claude — décision": {
+      "main": [
+        [{ "node": "Parser la décision", "type": "main", "index": 0 }],
+        [{ "node": "Parser la décision", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parser la décision": { "main": [[{ "node": "Routeur d'actions", "type": "main", "index": 0 }]] },
+    "Routeur d'actions": {
+      "main": [
+        [{ "node": "Préparer réponse directe", "type": "main", "index": 0 }],
+        [{ "node": "Sous-workflow : Prise de RDV", "type": "main", "index": 0 }],
+        [{ "node": "Sous-workflow : Qualification de lead", "type": "main", "index": 0 }],
+        [{ "node": "Sous-workflow : Escalade humaine", "type": "main", "index": 0 }]
+      ]
+    },
+    "Préparer réponse directe": { "main": [[{ "node": "Enregistrer la réponse", "type": "main", "index": 0 }]] },
+    "Sous-workflow : Prise de RDV": { "main": [[{ "node": "Enregistrer la réponse", "type": "main", "index": 0 }]] },
+    "Sous-workflow : Qualification de lead": { "main": [[{ "node": "Enregistrer la réponse", "type": "main", "index": 0 }]] },
+    "Sous-workflow : Escalade humaine": { "main": [[{ "node": "Enregistrer la réponse", "type": "main", "index": 0 }]] },
+    "Enregistrer la réponse": { "main": [[{ "node": "Canal de sortie", "type": "main", "index": 0 }]] },
+    "Canal de sortie": {
+      "main": [
+        [{ "node": "Envoyer WhatsApp", "type": "main", "index": 0 }],
+        [{ "node": "Envoyer Email", "type": "main", "index": 0 }],
+        [{ "node": "Envoyer Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "Envoyer WhatsApp": {
+      "main": [
+        [{ "node": "Canal en bonne santé", "type": "main", "index": 0 }],
+        [{ "node": "Échec d'envoi (canal en panne ?)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Envoyer Email": {
+      "main": [
+        [{ "node": "Canal en bonne santé", "type": "main", "index": 0 }],
+        [{ "node": "Échec d'envoi (canal en panne ?)", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "meta": {
+    "notes": "Après import : (1) créer les credentials 'Postgres Secretaire', 'Anthropic API (x-api-key)' et 'SMTP Secretaire' puis les sélectionner dans chaque nœud marqué CONFIGURER ; (2) lier les 3 nœuds 'Sous-workflow' aux workflows 02, 03 et 05 importés ; (3) définir WHATSAPP_VERIFY_TOKEN, APP_ENCRYPTION_KEY, CLAUDE_MODEL et SMTP_FROM dans l'environnement n8n (.env)."
+  }
+}

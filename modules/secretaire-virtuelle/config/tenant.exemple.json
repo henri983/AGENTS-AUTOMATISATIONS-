@@ -1,0 +1,49 @@
+{
+  "tenant": {
+    "slug": "clinique-exemple",
+    "nom": "Clinique Exemple",
+    "secteur": "clinique",
+    "fuseau": "Africa/Douala",
+    "horaires": {
+      "lun": [["08:00", "12:00"], ["14:00", "17:00"]],
+      "mar": [["08:00", "12:00"], ["14:00", "17:00"]],
+      "mer": [["08:00", "12:00"], ["14:00", "17:00"]],
+      "jeu": [["08:00", "12:00"], ["14:00", "17:00"]],
+      "ven": [["08:00", "12:00"]],
+      "sam": [["09:00", "12:00"]]
+    },
+    "regles_metier": {
+      "motifs_rdv": ["consultation", "suivi", "urgence"],
+      "rappel_avant_heures": 24,
+      "urgence_escalade_immediate": true
+    },
+    "contact_escalade": {
+      "email": "accueil@clinique-exemple.com",
+      "whatsapp": "+237600000000"
+    },
+    "seuil_confiance_faq": 0.05,
+    "rate_limit_msg_par_min": 20
+  },
+  "agendas": [
+    { "nom": "Dr Exemple — Médecine générale", "duree_creneau_min": 30 }
+  ],
+  "canaux": [
+    { "canal": "whatsapp", "identifiant_externe": "PHONE_NUMBER_ID_META" },
+    { "canal": "formulaire_web", "identifiant_externe": "form_token_unique_a_generer" }
+  ],
+  "secrets": {
+    "whatsapp_token": "TOKEN_PERMANENT_META_A_REMPLACER"
+  },
+  "base_connaissances": [
+    {
+      "question": "Quels sont vos horaires d'ouverture ?",
+      "reponse": "Nous sommes ouverts du lundi au jeudi de 8h à 12h et de 14h à 17h, et le vendredi matin.",
+      "tags": ["horaires", "ouverture"]
+    },
+    {
+      "question": "Quel est le tarif d'une consultation ?",
+      "reponse": "La consultation de médecine générale est à 10 000 FCFA.",
+      "tags": ["tarifs", "prix"]
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "name": "Secrétaire 05 — Escalade humaine",
+  "nodes": [
+    {
+      "parameters": { "inputSource": "passthrough" },
+      "id": "trigger-escalade",
+      "name": "Appel depuis Réception",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [-620, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_escalader($1::uuid, $2::uuid, $3::motif_escalade, $4) AS r",
+        "options": {
+          "queryReplacement": "={{ $json.tenant_id }},{{ $json.conversation_id }},{{ $json.decision.motif_escalade ?? 'demande_complexe' }},{{ $json.decision.resume_escalade ?? $json.decision.reponse_client }}"
+        }
+      },
+      "id": "pg-escalade",
+      "name": "Ouvrir le ticket d'escalade",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [-380, 0],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM }}",
+        "toEmail": "={{ $json.r.contact_escalade.email }}",
+        "subject": "=🚨 Escalade [{{ $('Appel depuis Réception').item.json.decision.motif_escalade }}] — {{ $json.r.tenant_nom }}",
+        "text": "=Une conversation nécessite une prise en charge humaine.\n\nMotif : {{ $('Appel depuis Réception').item.json.decision.motif_escalade }}\nCanal : {{ $('Appel depuis Réception').item.json.canal }}\nContact : {{ $('Appel depuis Réception').item.json.contact_nom ?? '' }} {{ $('Appel depuis Réception').item.json.contact_externe }}\n\nRésumé du contexte (rédigé par l'agent) :\n{{ $('Appel depuis Réception').item.json.decision.resume_escalade }}\n\nDerniers échanges :\n{{ $('Appel depuis Réception').item.json.ctx.historique.map(m => (m.direction === 'entrant' ? 'CLIENT  : ' : 'AGENT   : ') + m.contenu).join('\\n') }}\n\nTicket : {{ $json.r.escalade_id }}\nConversation : {{ $('Appel depuis Réception').item.json.conversation_id }}\n\n⚠️ Tant que le ticket n'est pas clôturé, l'agent IA ne reprend PAS la main sur cette conversation (état 'escalade' verrouillé par la machine à états).",
+        "options": {}
+      },
+      "id": "smtp-escalade",
+      "name": "Alerter l'équipe humaine",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [-120, 0],
+      "onError": "continueRegularOutput",
+      "credentials": { "smtp": { "id": "CONFIGURER", "name": "SMTP Secretaire" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Message d'attente au client. L'état passe en 'escalade' : la machine à\n// états bloque toute reprise par l'IA jusqu'à clôture humaine.\nconst amont = $('Appel depuis Réception').item.json;\nreturn [{ json: {\n  reponse_client: amont.decision.reponse_client,\n  etat_suivant: 'escalade',\n} }];"
+      },
+      "id": "code-retour-escalade",
+      "name": "Informer le client",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [120, 0]
+    }
+  ],
+  "connections": {
+    "Appel depuis Réception": { "main": [[{ "node": "Ouvrir le ticket d'escalade", "type": "main", "index": 0 }]] },
+    "Ouvrir le ticket d'escalade": { "main": [[{ "node": "Alerter l'équipe humaine", "type": "main", "index": 0 }]] },
+    "Alerter l'équipe humaine": { "main": [[{ "node": "Informer le client", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

@@ -1,0 +1,86 @@
+# ============================================================================
+# Module Secrétaire Virtuelle IA — n8n + PostgreSQL + Caddy
+# Copier .env.example vers .env et renseigner les secrets avant `install.sh`.
+# ============================================================================
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: secretaire_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?definir POSTGRES_ADMIN_PASSWORD dans .env}
+      POSTGRES_DB: secretaire
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db:/docker-entrypoint-initdb.d:ro   # migrations appliquées au premier démarrage
+    networks: [interne]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d secretaire"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  n8n:
+    image: n8nio/n8n:1.70.1
+    container_name: secretaire_n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # n8n stocke son propre état dans le même Postgres (schéma n8n)
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: secretaire
+      DB_POSTGRESDB_SCHEMA: n8n
+      DB_POSTGRESDB_USER: postgres
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      N8N_HOST: ${DOMAINE}
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${DOMAINE}/
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?definir N8N_ENCRYPTION_KEY dans .env}
+      GENERIC_TIMEZONE: ${FUSEAU:-Europe/Paris}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_LOG_LEVEL: info
+      N8N_LOG_OUTPUT: console            # logs structurés récupérables via docker logs
+      # Variables lues par les workflows ($env.*)
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?definir APP_ENCRYPTION_KEY dans .env}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-opus-4-8}
+      SMTP_FROM: ${SMTP_FROM}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks: [interne]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: secretaire_caddy
+    restart: unless-stopped
+    depends_on: [n8n]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAINE: ${DOMAINE:?definir DOMAINE dans .env}
+      EMAIL_ACME: ${EMAIL_ACME}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [interne]
+
+volumes:
+  pg_data:
+  n8n_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  interne:
+    driver: bridge

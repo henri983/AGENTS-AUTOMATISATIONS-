@@ -1,0 +1,88 @@
+{
+  "name": "Secrétaire 02 — Qualification de lead",
+  "nodes": [
+    {
+      "parameters": { "inputSource": "passthrough" },
+      "id": "trigger-lead",
+      "name": "Appel depuis Réception",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [-600, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_lead($1::uuid, $2::uuid, $3::jsonb) AS r",
+        "options": {
+          "queryReplacement": "={{ $json.tenant_id }},{{ $json.conversation_id }},{{ JSON.stringify($json.decision.lead ?? {}) }}"
+        }
+      },
+      "id": "pg-lead",
+      "name": "Enregistrer / compléter le lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [-360, 0],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.r.qualifie }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-qualifie",
+      "name": "Lead qualifié ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-120, 0]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM }}",
+        "toEmail": "={{ $('Appel depuis Réception').item.json.ctx.tenant.contact_escalade.email }}",
+        "subject": "=🎯 Lead qualifié (score {{ $json.r.score }}/100) — {{ $('Appel depuis Réception').item.json.ctx.tenant.nom }}",
+        "text": "=Un lead vient d'être qualifié par la secrétaire virtuelle.\n\nScore de priorité : {{ $json.r.score }}/100\nCanal : {{ $('Appel depuis Réception').item.json.canal }}\nContact : {{ $('Appel depuis Réception').item.json.contact_externe }}\n\nChamps collectés :\n{{ JSON.stringify($('Appel depuis Réception').item.json.decision.lead, null, 2) }}\n\nLead ID : {{ $json.r.lead_id }}\nConversation : {{ $('Appel depuis Réception').item.json.conversation_id }}",
+        "options": {}
+      },
+      "id": "smtp-lead",
+      "name": "Notifier l'équipe (transfert)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [120, -80],
+      "onError": "continueRegularOutput",
+      "credentials": { "smtp": { "id": "CONFIGURER", "name": "SMTP Secretaire" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Renvoie la réponse au format attendu par le workflow appelant.\nconst amont = $('Appel depuis Réception').item.json;\nreturn [{ json: {\n  reponse_client: amont.decision.reponse_client,\n  etat_suivant: amont.decision.etat_suivant,\n} }];"
+      },
+      "id": "code-retour-lead",
+      "name": "Réponse au client",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [360, 0]
+    }
+  ],
+  "connections": {
+    "Appel depuis Réception": { "main": [[{ "node": "Enregistrer / compléter le lead", "type": "main", "index": 0 }]] },
+    "Enregistrer / compléter le lead": { "main": [[{ "node": "Lead qualifié ?", "type": "main", "index": 0 }]] },
+    "Lead qualifié ?": {
+      "main": [
+        [{ "node": "Notifier l'équipe (transfert)", "type": "main", "index": 0 }],
+        [{ "node": "Réponse au client", "type": "main", "index": 0 }]
+      ]
+    },
+    "Notifier l'équipe (transfert)": { "main": [[{ "node": "Réponse au client", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

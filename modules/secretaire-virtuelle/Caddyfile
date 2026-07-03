@@ -1,0 +1,26 @@
+# HTTPS automatique (Let's Encrypt) — validé uniquement en déploiement réel,
+# le domaine devant pointer vers cette machine.
+{
+	email {$EMAIL_ACME}
+}
+
+{$DOMAINE} {
+	encode gzip
+
+	# Seuls les webhooks et l'éditeur n8n sont exposés.
+	reverse_proxy n8n:5678
+
+	# En-têtes de sécurité de base
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

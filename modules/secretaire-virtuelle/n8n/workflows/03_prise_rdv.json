@@ -1,0 +1,118 @@
+{
+  "name": "Secrétaire 03 — Prise de RDV",
+  "nodes": [
+    {
+      "parameters": { "inputSource": "passthrough" },
+      "id": "trigger-rdv",
+      "name": "Appel depuis Réception",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [-680, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.decision.rdv.sous_action }}",
+              "rightValue": "proposer_creneaux",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-proposer",
+      "name": "Simple proposition de créneaux ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Les créneaux figurent déjà dans la réponse rédigée par l'IA.\nconst amont = $('Appel depuis Réception').item.json;\nreturn [{ json: {\n  reponse_client: amont.decision.reponse_client,\n  etat_suivant: amont.decision.etat_suivant,\n} }];"
+      },
+      "id": "code-proposition",
+      "name": "Transmettre la proposition",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-180, -140]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fn_api_rdv($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8::timestamptz, $9::timestamptz, NULLIF($10,'')::uuid) AS r",
+        "options": {
+          "queryReplacement": "={{ $json.tenant_id }},{{ $json.conversation_id }},{{ $json.decision.rdv.sous_action }},{{ $json.ctx.agenda_id }},{{ $json.contact_nom ?? $json.contact_externe }},{{ $json.contact_externe }},{{ $json.decision.rdv.motif ?? 'rdv' }},{{ $json.decision.rdv.debut }},{{ $json.decision.rdv.fin }},{{ $json.decision.rdv.rdv_id ?? '' }}"
+        }
+      },
+      "id": "pg-rdv",
+      "name": "Réserver / annuler / reporter (anti-conflit)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [-180, 80],
+      "credentials": { "postgres": { "id": "CONFIGURER", "name": "Postgres Secretaire" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.r.ok }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "if-rdv-ok",
+      "name": "Opération réussie ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [60, 80]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Confirmation : on reprend la réponse rédigée par l'IA (le RDV est\n// maintenant réellement confirmé côté base, contrainte anti-conflit incluse).\nconst amont = $('Appel depuis Réception').item.json;\nreturn [{ json: {\n  reponse_client: amont.decision.reponse_client,\n  etat_suivant: amont.decision.etat_suivant,\n} }];"
+      },
+      "id": "code-confirme",
+      "name": "Confirmer au client",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [300, -20]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Créneau pris entre-temps (course entre deux conversations) ou introuvable :\n// on NE confirme PAS, on repropose les créneaux encore disponibles.\nconst amont = $('Appel depuis Réception').item.json;\nconst fuseau = amont.ctx.tenant.fuseau;\nconst libres = (amont.ctx.creneaux_disponibles ?? []).slice(0, 3)\n  .map((c) => new Date(c.debut).toLocaleString('fr-FR', {\n    timeZone: fuseau, weekday: 'long', day: 'numeric', month: 'long',\n    hour: '2-digit', minute: '2-digit',\n  }));\nconst texte = libres.length\n  ? `Désolé, ce créneau vient d'être réservé. Voici les prochaines disponibilités :\\n- ${libres.join('\\n- ')}\\nLequel vous conviendrait ?`\n  : \"Désolé, ce créneau vient d'être réservé et je ne vois plus de disponibilité proche. Un membre de l'équipe va vous recontacter pour trouver un horaire.\";\nreturn [{ json: {\n  reponse_client: texte,\n  etat_suivant: 'rdv',\n} }];"
+      },
+      "id": "code-conflit",
+      "name": "Créneau indisponible → alternatives",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [300, 180]
+    }
+  ],
+  "connections": {
+    "Appel depuis Réception": { "main": [[{ "node": "Simple proposition de créneaux ?", "type": "main", "index": 0 }]] },
+    "Simple proposition de créneaux ?": {
+      "main": [
+        [{ "node": "Transmettre la proposition", "type": "main", "index": 0 }],
+        [{ "node": "Réserver / annuler / reporter (anti-conflit)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Réserver / annuler / reporter (anti-conflit)": { "main": [[{ "node": "Opération réussie ?", "type": "main", "index": 0 }]] },
+    "Opération réussie ?": {
+      "main": [
+        [{ "node": "Confirmer au client", "type": "main", "index": 0 }],
+        [{ "node": "Créneau indisponible → alternatives", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
